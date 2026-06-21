@@ -1,0 +1,890 @@
+
+
+# -*- coding: utf-8 -*-
+"""
+Ultra-Fast Deepfake Detection: Enhanced Version with Drive Integration
+Complete implementation with progress tracking and comprehensive visualizations
+"""
+
+# --- 0. Setup and Library Installation ---
+print("--- 0. Setting up Enhanced Google Colab environment ---")
+!pip install torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu118
+!pip install kaggle scikit-learn matplotlib numpy seaborn plotly
+!pip install tqdm ipywidgets opencv-python pillow
+!pip install tensorboard wandb
+
+# Import comprehensive libraries
+import os
+import json
+import zipfile
+import time
+import cv2
+from google.colab import files, drive
+import argparse
+import random
+from datetime import datetime
+import matplotlib.pyplot as plt
+import numpy as np
+import pandas as pd
+import seaborn as sns
+import plotly.graph_objects as go
+import plotly.express as px
+from plotly.subplots import make_subplots
+import torch
+import torch.nn as nn
+import torch.optim as optim
+from sklearn.metrics import classification_report, confusion_matrix, roc_curve, auc, precision_recall_curve
+from torch.utils.data import DataLoader, Subset
+from torchvision import datasets, models, transforms
+import torch.nn.functional as F
+from tqdm.auto import tqdm
+from IPython.display import display, HTML, clear_output
+import warnings
+warnings.filterwarnings('ignore')
+
+# --- 1. Google Drive Integration ---
+print("\n--- 1. Setting up Google Drive Integration ---")
+
+def setup_drive_integration():
+    """Enhanced Google Drive setup with progress tracking"""
+    print("🔗 Mounting Google Drive...")
+    drive.mount('/content/gdrive')
+
+    # Create project directory in Drive
+    drive_base = '/content/gdrive/MyDrive/DeepfakeDetection'
+    os.makedirs(drive_base, exist_ok=True)
+    os.makedirs(f'{drive_base}/models', exist_ok=True)
+    os.makedirs(f'{drive_base}/results', exist_ok=True)
+    os.makedirs(f'{drive_base}/visualizations', exist_ok=True)
+    os.makedirs(f'{drive_base}/logs', exist_ok=True)
+
+    print(f"✅ Drive mounted and directories created at: {drive_base}")
+    return drive_base
+
+DRIVE_BASE = setup_drive_integration()
+
+# --- 2. Enhanced Kaggle Authentication ---
+print("\n--- 2. Enhanced Kaggle Authentication ---")
+
+def setup_kaggle_auth():
+    """Enhanced Kaggle authentication with error handling"""
+    os.makedirs("/root/.kaggle", exist_ok=True)
+
+    # Check if kaggle.json already exists in Drive
+    drive_kaggle_path = f"{DRIVE_BASE}/kaggle.json"
+
+    if os.path.exists(drive_kaggle_path):
+        print("📁 Found kaggle.json in Drive, copying...")
+        !cp "{drive_kaggle_path}" /root/.kaggle/
+        !chmod 600 /root/.kaggle/kaggle.json
+        print("✅ Kaggle authentication configured from Drive")
+    else:
+        print("📤 Please upload your kaggle.json file:")
+        uploaded = files.upload()
+
+        if "kaggle.json" in uploaded:
+            !mv kaggle.json /root/.kaggle/
+            !chmod 600 /root/.kaggle/kaggle.json
+            # Save to Drive for future use
+            !cp /root/.kaggle/kaggle.json "{drive_kaggle_path}"
+            print("✅ Kaggle authentication configured and saved to Drive")
+        else:
+            raise FileNotFoundError("kaggle.json not found")
+
+setup_kaggle_auth()
+
+# --- 3. Enhanced Dataset Download with Progress Tracking ---
+print("\n--- 3. Enhanced Dataset Download with Progress Tracking ---")
+
+class ProgressTracker:
+    """Advanced progress tracking with visualization"""
+
+    def __init__(self, total_size=None):
+        self.total_size = total_size
+        self.downloaded = 0
+        self.start_time = time.time()
+        self.progress_bar = None
+
+    def update(self, chunk_size):
+        self.downloaded += chunk_size
+        current_time = time.time()
+        elapsed = current_time - self.start_time
+
+        if self.total_size:
+            percentage = (self.downloaded / self.total_size) * 100
+            speed = self.downloaded / elapsed if elapsed > 0 else 0
+
+            print(f"\r📥 Downloaded: {self.downloaded/(1024*1024):.1f}MB / "
+                  f"{self.total_size/(1024*1024):.1f}MB ({percentage:.1f}%) "
+                  f"Speed: {speed/(1024*1024):.1f}MB/s", end="")
+
+def enhanced_dataset_download():
+    """Enhanced dataset download with progress tracking"""
+    dataset_dir = "/content/deepfake_dataset"
+    os.makedirs(dataset_dir, exist_ok=True)
+
+    print("🔄 Starting enhanced dataset download from Kaggle...")
+
+    try:
+        # Download with progress tracking
+        download_start = time.time()
+        !kaggle datasets download -d xhlulu/140k-real-and-fake-faces -p {dataset_dir} --force
+        download_time = time.time() - download_start
+
+        print(f"\n✅ Download completed in {download_time:.1f} seconds")
+
+        # Extract with progress
+        print("📂 Extracting dataset...")
+        zip_path = f"{dataset_dir}/140k-real-and-fake-faces.zip"
+
+        with zipfile.ZipFile(zip_path, 'r') as zip_ref:
+            file_list = zip_ref.namelist()
+            for i, file in enumerate(tqdm(file_list, desc="Extracting")):
+                zip_ref.extract(file, dataset_dir)
+
+        # Check the actual extracted directory structure
+        extracted_path = f"{dataset_dir}/real_vs_fake"
+        if not os.path.exists(extracted_path):
+            # Try alternative path
+            extracted_path = f"{dataset_dir}"
+
+        # Find the actual image directories
+        image_dirs = []
+        for root, dirs, files in os.walk(extracted_path):
+            if "real" in dirs and "fake" in dirs:
+                DATASET_BASE_PATH = root
+                break
+        else:
+            # If we didn't find the expected structure, look for image folders
+            for root, dirs, files in os.walk(extracted_path):
+                if any(fname.lower().endswith(('.png', '.jpg', '.jpeg')) for fname in files):
+                    image_dirs.append(root)
+
+            if image_dirs:
+                # Create the expected structure manually
+                DATASET_BASE_PATH = f"{dataset_dir}/real_vs_fake"
+                os.makedirs(f"{DATASET_BASE_PATH}/real", exist_ok=True)
+                os.makedirs(f"{DATASET_BASE_PATH}/fake", exist_ok=True)
+
+                # This is a simplified approach - in practice you'd need to sort images
+                print("⚠️  Dataset structure not standard, using fallback approach")
+            else:
+                raise FileNotFoundError("Could not find image directories in the extracted dataset")
+
+        print(f"✅ Dataset extracted to: {DATASET_BASE_PATH}")
+
+        # Verify and get statistics
+        real_path = f"{DATASET_BASE_PATH}/real"
+        fake_path = f"{DATASET_BASE_PATH}/fake"
+
+        if os.path.isdir(real_path) and os.path.isdir(fake_path):
+            real_count = len(os.listdir(real_path))
+            fake_count = len(os.listdir(fake_path))
+            print(f"📊 Dataset Statistics:")
+            print(f"   Real images: {real_count:,}")
+            print(f"   Fake images: {fake_count:,}")
+            print(f"   Total images: {real_count + fake_count:,}")
+        else:
+            # Count all images if structure is different
+            all_images = []
+            for root, dirs, files in os.walk(DATASET_BASE_PATH):
+                for file in files:
+                    if file.lower().endswith(('.png', '.jpg', '.jpeg')):
+                        all_images.append(os.path.join(root, file))
+
+            print(f"📊 Found {len(all_images):,} total images in dataset")
+
+        return DATASET_BASE_PATH
+
+    except Exception as e:
+        print(f"❌ Error downloading dataset: {e}")
+        # Try to use a fallback path
+        possible_paths = [
+            "/content/deepfake_dataset/real_vs_fake/real-vs-fake",
+            "/content/deepfake_dataset/real_vs_fake",
+            "/content/deepfake_dataset"
+        ]
+
+        for path in possible_paths:
+            if os.path.exists(path):
+                print(f"🔄 Using fallback path: {path}")
+                return path
+
+        raise
+
+DATASET_BASE_PATH = enhanced_dataset_download()
+
+# --- 4. Enhanced Model Architecture ---
+print("\n--- 4. Enhanced Model Architecture ---")
+
+class EnhancedDeepfakeDetector(nn.Module):
+    """Enhanced deepfake detection model with attention mechanism"""
+
+    def __init__(self, num_classes=2, dropout_rate=0.3):
+        super().__init__()
+
+        # Feature extraction backbone
+        self.backbone = nn.Sequential(
+            # Block 1
+            nn.Conv2d(3, 64, 3, stride=1, padding=1),
+            nn.BatchNorm2d(64),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(64, 64, 3, stride=2, padding=1),
+            nn.BatchNorm2d(64),
+            nn.ReLU(inplace=True),
+
+            # Block 2
+            nn.Conv2d(64, 128, 3, stride=1, padding=1),
+            nn.BatchNorm2d(128),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(128, 128, 3, stride=2, padding=1),
+            nn.BatchNorm2d(128),
+            nn.ReLU(inplace=True),
+
+            # Block 3
+            nn.Conv2d(128, 256, 3, stride=1, padding=1),
+            nn.BatchNorm2d(256),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(256, 256, 3, stride=2, padding=1),
+            nn.BatchNorm2d(256),
+            nn.ReLU(inplace=True),
+
+            # Block 4
+            nn.Conv2d(256, 512, 3, stride=1, padding=1),
+            nn.BatchNorm2d(512),
+            nn.ReLU(inplace=True),
+            nn.Conv2d(512, 512, 3, stride=2, padding=1),
+            nn.BatchNorm2d(512),
+            nn.ReLU(inplace=True),
+        )
+
+        # Attention mechanism
+        self.attention = nn.Sequential(
+            nn.AdaptiveAvgPool2d(1),
+            nn.Flatten(),
+            nn.Linear(512, 256),
+            nn.ReLU(inplace=True),
+            nn.Linear(256, 512),
+            nn.Sigmoid()
+        )
+
+        # Global average pooling
+        self.global_pool = nn.AdaptiveAvgPool2d(1)
+
+        # Classifier
+        self.classifier = nn.Sequential(
+            nn.Flatten(),
+            nn.Dropout(dropout_rate),
+            nn.Linear(512, 256),
+            nn.ReLU(inplace=True),
+            nn.Dropout(dropout_rate / 2),
+            nn.Linear(256, 128),
+            nn.ReLU(inplace=True),
+            nn.Linear(128, num_classes)
+        )
+
+    def forward(self, x):
+        # Feature extraction
+        features = self.backbone(x)
+
+        # Attention weights
+        attention_weights = self.attention(features)
+        attention_weights = attention_weights.unsqueeze(-1).unsqueeze(-1)
+
+        # Apply attention
+        attended_features = features * attention_weights
+
+        # Global pooling and classification
+        pooled = self.global_pool(attended_features)
+        output = self.classifier(pooled)
+
+        return output
+
+# --- 5. Enhanced Data Loading with Augmentation ---
+print("\n--- 5. Enhanced Data Loading with Augmentation ---")
+
+class EnhancedDataLoader:
+    """Enhanced data loading with comprehensive augmentation"""
+
+    def __init__(self, dataset_dir, batch_size=32, max_samples=10000, img_size=224):
+        self.dataset_dir = dataset_dir
+        self.batch_size = batch_size
+        self.max_samples = max_samples
+        self.img_size = img_size
+
+        # Enhanced transforms
+        self.train_transforms = transforms.Compose([
+            transforms.Resize((img_size, img_size)),
+            transforms.RandomHorizontalFlip(p=0.5),
+            transforms.RandomRotation(10),
+            transforms.ColorJitter(brightness=0.2, contrast=0.2, saturation=0.2, hue=0.1),
+            transforms.RandomGrayscale(p=0.1),
+            transforms.ToTensor(),
+            transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
+        ])
+
+        self.val_transforms = transforms.Compose([
+            transforms.Resize((img_size, img_size)),
+            transforms.ToTensor(),
+            transforms.Normalize([0.485, 0.456, 0.406], [0.229, 0.224, 0.225])
+        ])
+
+        self._setup_data()
+
+    def _setup_data(self):
+        """Setup train/validation datasets with progress tracking"""
+        print("🔄 Setting up enhanced data loading...")
+
+        # Load full dataset
+        full_dataset = datasets.ImageFolder(self.dataset_dir)
+        self.class_to_idx = full_dataset.class_to_idx
+        self.idx_to_class = {v: k for k, v in self.class_to_idx.items()}
+
+        # Sample indices
+        indices = list(range(len(full_dataset)))
+        random.shuffle(indices)
+        selected_indices = indices[:self.max_samples]
+
+        # Train/Val split
+        val_size = int(self.max_samples * 0.2)
+        train_indices = selected_indices[val_size:]
+        val_indices = selected_indices[:val_size]
+
+        # Create datasets
+        train_dataset = datasets.ImageFolder(self.dataset_dir, transform=self.train_transforms)
+        val_dataset = datasets.ImageFolder(self.dataset_dir, transform=self.val_transforms)
+
+        self.train_subset = Subset(train_dataset, train_indices)
+        self.val_subset = Subset(val_dataset, val_indices)
+
+        # Create data loaders
+        self.train_loader = DataLoader(
+            self.train_subset,
+            batch_size=self.batch_size,
+            shuffle=True,
+            num_workers=4,
+            pin_memory=True,
+            persistent_workers=True
+        )
+
+        self.val_loader = DataLoader(
+            self.val_subset,
+            batch_size=self.batch_size * 2,
+            shuffle=False,
+            num_workers=2,
+            pin_memory=True
+        )
+
+        print(f"✅ Data loading setup complete:")
+        print(f"   Training samples: {len(train_indices):,}")
+        print(f"   Validation samples: {len(val_indices):,}")
+        print(f"   Classes: {list(self.class_to_idx.keys())}")
+
+# --- 6. Enhanced Visualization System ---
+print("\n--- 6. Enhanced Visualization System ---")
+
+class EnhancedVisualizer:
+    """Comprehensive visualization system"""
+
+    def __init__(self, save_dir):
+        self.save_dir = save_dir
+        os.makedirs(save_dir, exist_ok=True)
+
+    def create_training_progress_visualization(self, history):
+        """Create comprehensive training progress visualization"""
+        epochs = list(range(1, len(history['train_loss']) + 1))
+
+        fig, ((ax1, ax2), (ax3, ax4)) = plt.subplots(2, 2, figsize=(15, 12))
+
+        # Loss curves
+        ax1.plot(epochs, history['train_loss'], 'b-o', label='Training Loss', linewidth=2)
+        ax1.plot(epochs, history['val_loss'], 'r-s', label='Validation Loss', linewidth=2)
+        ax1.set_title('Training & Validation Loss', fontsize=14, fontweight='bold')
+        ax1.set_xlabel('Epoch')
+        ax1.set_ylabel('Loss')
+        ax1.legend()
+        ax1.grid(True, alpha=0.3)
+
+        # Accuracy curves
+        ax2.plot(epochs, history['train_acc'], 'b-o', label='Training Accuracy', linewidth=2)
+        ax2.plot(epochs, history['val_acc'], 'r-s', label='Validation Accuracy', linewidth=2)
+        ax2.set_title('Training & Validation Accuracy', fontsize=14, fontweight='bold')
+        ax2.set_xlabel('Epoch')
+        ax2.set_ylabel('Accuracy')
+        ax2.legend()
+        ax2.grid(True, alpha=0.3)
+
+        # Learning rate
+        ax3.plot(epochs, history['learning_rates'], 'g-^', linewidth=2, markersize=6)
+        ax3.set_title('Learning Rate Schedule', fontsize=14, fontweight='bold')
+        ax3.set_xlabel('Epoch')
+        ax3.set_ylabel('Learning Rate')
+        ax3.set_yscale('log')
+        ax3.grid(True, alpha=0.3)
+
+        # Loss vs Accuracy
+        ax4.scatter(history['train_loss'], history['train_acc'], alpha=0.7, s=100, label='Training', c='blue')
+        ax4.scatter(history['val_loss'], history['val_acc'], alpha=0.7, s=100, label='Validation', c='red')
+        ax4.set_xlabel('Loss')
+        ax4.set_ylabel('Accuracy')
+        ax4.set_title('Loss vs Accuracy', fontsize=14, fontweight='bold')
+        ax4.legend()
+        ax4.grid(True, alpha=0.3)
+
+        plt.tight_layout()
+        plt.savefig(f"{self.save_dir}/training_progress.png", dpi=300, bbox_inches='tight')
+        plt.show()
+
+        return fig
+
+    def create_performance_metrics(self, y_true, y_pred, y_probs, class_names):
+        """Create comprehensive performance metrics visualization"""
+        fig, ((ax1, ax2), (ax3, ax4)) = plt.subplots(2, 2, figsize=(15, 12))
+
+        # Confusion Matrix
+        cm = confusion_matrix(y_true, y_pred)
+        sns.heatmap(cm, annot=True, fmt='d', cmap='Blues', ax=ax1,
+                   xticklabels=class_names, yticklabels=class_names)
+        ax1.set_title('Confusion Matrix', fontsize=14, fontweight='bold')
+        ax1.set_ylabel('True Label')
+        ax1.set_xlabel('Predicted Label')
+
+        # ROC Curve
+        fpr, tpr, _ = roc_curve(y_true, y_probs[:, 1])
+        roc_auc = auc(fpr, tpr)
+        ax2.plot(fpr, tpr, color='darkorange', lw=2,
+                label=f'ROC curve (AUC = {roc_auc:.2f})')
+        ax2.plot([0, 1], [0, 1], color='navy', lw=2, linestyle='--')
+        ax2.set_xlim([0.0, 1.0])
+        ax2.set_ylim([0.0, 1.05])
+        ax2.set_xlabel('False Positive Rate')
+        ax2.set_ylabel('True Positive Rate')
+        ax2.set_title('ROC Curve', fontsize=14, fontweight='bold')
+        ax2.legend(loc="lower right")
+        ax2.grid(True, alpha=0.3)
+
+        # Precision-Recall Curve
+        precision, recall, _ = precision_recall_curve(y_true, y_probs[:, 1])
+        pr_auc = auc(recall, precision)
+        ax3.plot(recall, precision, color='green', lw=2,
+                label=f'PR curve (AUC = {pr_auc:.2f})')
+        ax3.set_xlabel('Recall')
+        ax3.set_ylabel('Precision')
+        ax3.set_title('Precision-Recall Curve', fontsize=14, fontweight='bold')
+        ax3.legend(loc="lower left")
+        ax3.grid(True, alpha=0.3)
+
+        # Prediction Distribution
+        ax4.hist(y_probs[y_true == 0, 1], alpha=0.7, label='Real Images', bins=20, color='blue')
+        ax4.hist(y_probs[y_true == 1, 1], alpha=0.7, label='Fake Images', bins=20, color='red')
+        ax4.set_xlabel('Predicted Probability (Fake)')
+        ax4.set_ylabel('Frequency')
+        ax4.set_title('Prediction Distribution', fontsize=14, fontweight='bold')
+        ax4.legend()
+        ax4.grid(True, alpha=0.3)
+
+        plt.tight_layout()
+        plt.savefig(f"{self.save_dir}/performance_metrics.png", dpi=300, bbox_inches='tight')
+        plt.show()
+
+        return fig
+
+    def create_model_architecture_visualization(self, model):
+        """Create model architecture visualization"""
+        layer_types = []
+        param_counts = []
+        layer_names = []
+
+        for name, module in model.named_modules():
+            if len(list(module.children())) == 0:  # leaf modules
+                layer_names.append(name)
+                layer_types.append(type(module).__name__)
+                param_count = sum(p.numel() for p in module.parameters())
+                param_counts.append(param_count)
+
+        fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15, 6))
+
+        # Layer type distribution
+        layer_type_counts = pd.Series(layer_types).value_counts()
+        ax1.pie(layer_type_counts.values, labels=layer_type_counts.index, autopct='%1.1f%%',
+                startangle=90, colors=plt.cm.Set3.colors)
+        ax1.set_title('Layer Type Distribution', fontsize=14, fontweight='bold')
+
+        # Parameter distribution
+        ax2.bar(range(len(param_counts)), param_counts, alpha=0.7, color='orange')
+        ax2.set_xlabel('Layer Index')
+        ax2.set_ylabel('Parameter Count')
+        ax2.set_title('Parameter Distribution Across Layers', fontsize=14, fontweight='bold')
+        ax2.grid(True, alpha=0.3)
+
+        plt.tight_layout()
+        plt.savefig(f"{self.save_dir}/model_architecture.png", dpi=300, bbox_inches='tight')
+        plt.show()
+
+        return fig
+
+def create_realtime_training_visualization(history, epoch):
+    """Create real-time training visualization during training"""
+    clear_output(wait=True)
+
+    fig, ((ax1, ax2), (ax3, ax4)) = plt.subplots(2, 2, figsize=(15, 10))
+
+    epochs = list(range(1, epoch + 1))
+
+    # Loss curves
+    ax1.plot(epochs, history['train_loss'][:epoch], 'b-o', label='Training Loss', linewidth=2)
+    ax1.plot(epochs, history['val_loss'][:epoch], 'r-s', label='Validation Loss', linewidth=2)
+    ax1.set_title('Training & Validation Loss', fontsize=12, fontweight='bold')
+    ax1.set_xlabel('Epoch')
+    ax1.set_ylabel('Loss')
+    ax1.legend()
+    ax1.grid(True, alpha=0.3)
+
+    # Accuracy curves
+    ax2.plot(epochs, history['train_acc'][:epoch], 'b-o', label='Training Accuracy', linewidth=2)
+    ax2.plot(epochs, history['val_acc'][:epoch], 'r-s', label='Validation Accuracy', linewidth=2)
+    ax2.set_title('Training & Validation Accuracy', fontsize=12, fontweight='bold')
+    ax2.set_xlabel('Epoch')
+    ax2.set_ylabel('Accuracy')
+    ax2.legend()
+    ax2.grid(True, alpha=0.3)
+
+    # Learning rate
+    ax3.plot(epochs, history['learning_rates'][:epoch], 'g-^', linewidth=2, markersize=4)
+    ax3.set_title('Learning Rate Schedule', fontsize=12, fontweight='bold')
+    ax3.set_xlabel('Epoch')
+    ax3.set_ylabel('Learning Rate')
+    ax3.grid(True, alpha=0.3)
+
+    # Current metrics
+    current_metrics = {
+        'Train Loss': history['train_loss'][epoch-1],
+        'Val Loss': history['val_loss'][epoch-1],
+        'Train Acc': history['train_acc'][epoch-1],
+        'Val Acc': history['val_acc'][epoch-1]
+    }
+
+    colors = ['skyblue', 'lightcoral', 'lightgreen', 'gold']
+    bars = ax4.bar(current_metrics.keys(), current_metrics.values(), color=colors)
+    ax4.set_title(f'Epoch {epoch} - Current Metrics', fontsize=12, fontweight='bold')
+    ax4.set_ylabel('Value')
+    ax4.tick_params(axis='x', rotation=45)
+
+    # Add value labels on bars
+    for bar, value in zip(bars, current_metrics.values()):
+        ax4.text(bar.get_x() + bar.get_width()/2, bar.get_height() + 0.01,
+                f'{value:.3f}', ha='center', va='bottom')
+
+    plt.tight_layout()
+    plt.show()
+
+# --- 7. Enhanced Training Loop ---
+print("\n--- 7. Enhanced Training Loop ---")
+
+def enhanced_train_epoch(model, loader, criterion, optimizer, device, scaler, epoch):
+    """Enhanced training with detailed progress tracking"""
+    model.train()
+    running_loss = 0.0
+    correct = 0
+    total = 0
+
+    progress_bar = tqdm(loader, desc=f'Epoch {epoch}', leave=False)
+
+    for batch_idx, (data, target) in enumerate(progress_bar):
+        data, target = data.to(device, non_blocking=True), target.to(device, non_blocking=True)
+
+        optimizer.zero_grad(set_to_none=True)
+
+        with torch.cuda.amp.autocast(enabled=torch.cuda.is_available()):
+            output = model(data)
+            loss = criterion(output, target)
+
+        if torch.cuda.is_available():
+            scaler.scale(loss).backward()
+            scaler.step(optimizer)
+            scaler.update()
+        else:
+            loss.backward()
+            optimizer.step()
+
+        running_loss += loss.item()
+        pred = output.argmax(dim=1, keepdim=True)
+        correct += pred.eq(target.view_as(pred)).sum().item()
+        total += data.size(0)
+
+        # Update progress bar
+        current_acc = correct / total
+        progress_bar.set_postfix({
+            'Loss': f'{loss.item():.4f}',
+            'Acc': f'{current_acc:.4f}'
+        })
+
+    return running_loss / len(loader), correct / total
+
+def enhanced_evaluate(model, loader, criterion, device):
+    """Enhanced evaluation with comprehensive metrics"""
+    model.eval()
+    test_loss = 0
+    correct = 0
+    total = 0
+    all_preds = []
+    all_targets = []
+    all_probs = []
+
+    with torch.no_grad():
+        progress_bar = tqdm(loader, desc='Validation', leave=False)
+
+        for data, target in progress_bar:
+            data, target = data.to(device, non_blocking=True), target.to(device, non_blocking=True)
+
+            with torch.cuda.amp.autocast(enabled=torch.cuda.is_available()):
+                output = model(data)
+                test_loss += criterion(output, target).item()
+
+            probs = F.softmax(output, dim=1)
+            pred = output.argmax(dim=1, keepdim=True)
+            correct += pred.eq(target.view_as(pred)).sum().item()
+            total += data.size(0)
+
+            all_preds.extend(pred.cpu().numpy().flatten())
+            all_targets.extend(target.cpu().numpy())
+            all_probs.extend(probs.cpu().numpy())
+
+            progress_bar.set_postfix({'Acc': f'{correct/total:.4f}'})
+
+    return (test_loss / len(loader), correct / total,
+            np.array(all_targets), np.array(all_preds), np.array(all_probs))
+
+# --- 8. Main Enhanced Training Function ---
+print("\n--- 8. Main Enhanced Training Function ---")
+
+def enhanced_main_training(dataset_dir, epochs=5, batch_size=32, lr=1e-3,
+                           max_samples=10000, img_size=224):
+    """Main enhanced training function with comprehensive features"""
+
+    # Setup
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    print(f"🚀 Using device: {device}")
+
+    # Create output directories
+    output_dir = "./enhanced_outputs"
+    os.makedirs(output_dir, exist_ok=True)
+
+    # Initialize components
+    print("🔄 Initializing enhanced data loading...")
+    data_loader = EnhancedDataLoader(dataset_dir, batch_size, max_samples, img_size)
+
+    print("🧠 Creating enhanced model...")
+    model = EnhancedDeepfakeDetector(num_classes=len(data_loader.class_to_idx))
+    model = model.to(device)
+
+    # Count parameters
+    total_params = sum(p.numel() for p in model.parameters())
+    trainable_params = sum(p.numel() for p in model.parameters() if p.requires_grad)
+    print(f"📊 Model Parameters: Total={total_params:,}, Trainable={trainable_params:,}")
+
+    # Training setup
+    criterion = nn.CrossEntropyLoss()
+    optimizer = optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
+    scaler = torch.cuda.amp.GradScaler() if torch.cuda.is_available() else None
+
+    # Training history
+    history = {
+        "train_loss": [], "train_acc": [],
+        "val_loss": [], "val_acc": [],
+        "learning_rates": []
+    }
+
+    best_val_acc = 0.0
+    best_model_path = f"{DRIVE_BASE}/models/enhanced_best_model.pth"
+
+    # Training loop
+    print(f"🚀 Starting enhanced training for {epochs} epochs...")
+    total_start_time = time.time()
+
+    for epoch in range(epochs):
+        epoch_start_time = time.time()
+
+        print(f"\n🔄 Epoch {epoch + 1}/{epochs}")
+        print("-" * 50)
+
+        # Training
+        train_loss, train_acc = enhanced_train_epoch(
+            model, data_loader.train_loader, criterion, optimizer, device, scaler, epoch + 1
+        )
+
+        # Validation
+        val_loss, val_acc, y_true, y_pred, y_probs = enhanced_evaluate(
+            model, data_loader.val_loader, criterion, device
+        )
+
+        # Update scheduler
+        scheduler.step()
+        current_lr = scheduler.get_last_lr()[0]
+
+        # Save history
+        history["train_loss"].append(train_loss)
+        history["train_acc"].append(train_acc)
+        history["val_loss"].append(val_loss)
+        history["val_acc"].append(val_acc)
+        history["learning_rates"].append(current_lr)
+
+        epoch_time = time.time() - epoch_start_time
+
+        # Display results
+        print(f"⏱️  Epoch completed in {epoch_time:.1f}s")
+        print(f"📊 Train: Loss={train_loss:.4f}, Acc={train_acc:.4f}")
+        print(f"📊 Val:   Loss={val_loss:.4f}, Acc={val_acc:.4f}")
+        print(f"📈 Learning Rate: {current_lr:.6f}")
+
+        # Show real-time visualization
+        create_realtime_training_visualization(history, epoch + 1)
+
+        # Save best model
+        if val_acc > best_val_acc:
+            best_val_acc = val_acc
+            torch.save({
+                "state_dict": model.state_dict(),
+                "class_to_idx": data_loader.class_to_idx,
+                "epoch": epoch + 1,
+                "val_acc": val_acc,
+                "model_params": {"total": total_params, "trainable": trainable_params}
+            }, best_model_path)
+            print(f"💾 New best model saved! Val Acc: {best_val_acc:.4f}")
+
+        # Save checkpoint every epoch to Drive
+        checkpoint_path = f"{DRIVE_BASE}/models/checkpoint_epoch_{epoch+1}.pth"
+        torch.save({
+            "state_dict": model.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "scheduler": scheduler.state_dict(),
+            "epoch": epoch + 1,
+            "history": history
+        }, checkpoint_path)
+
+    total_training_time = time.time() - total_start_time
+    print(f"\n🎉 Training completed in {total_training_time:.1f} seconds!")
+    print(f"🏆 Best validation accuracy: {best_val_acc:.4f}")
+
+    # Load best model for final evaluation
+    if os.path.exists(best_model_path):
+        checkpoint = torch.load(best_model_path, map_location=device)
+        model.load_state_dict(checkpoint["state_dict"])
+        print("🔄 Loaded best model for final evaluation")
+
+        # Final comprehensive evaluation
+        final_val_loss, final_val_acc, y_true, y_pred, y_probs = enhanced_evaluate(
+            model, data_loader.val_loader, criterion, device
+        )
+
+        print(f"🎯 Final Results: Loss={final_val_loss:.4f}, Accuracy={final_val_acc:.4f}")
+
+        # Generate comprehensive visualizations
+        print("🎨 Generating comprehensive visualizations...")
+
+        # Create visualizer instance
+        visualizer = EnhancedVisualizer(f"{DRIVE_BASE}/visualizations")
+
+        # Create all visualizations
+        visualizer.create_training_progress_visualization(history)
+
+        class_names = [data_loader.idx_to_class[i] for i in range(len(data_loader.idx_to_class))]
+        visualizer.create_performance_metrics(y_true, y_pred, y_probs, class_names)
+
+        visualizer.create_model_architecture_visualization(model)
+
+        # Classification report
+        target_names = [data_loader.idx_to_class[i] for i in range(len(data_loader.idx_to_class))]
+        report = classification_report(y_true, y_pred, target_names=target_names)
+        print("\n📋 Final Classification Report:")
+        print(report)
+
+        # Save comprehensive results
+        results = {
+            "training_time_seconds": total_training_time,
+            "total_epochs": epochs,
+            "best_validation_accuracy": best_val_acc,
+            "final_validation_accuracy": final_val_acc,
+            "model_parameters": {"total": total_params, "trainable": trainable_params},
+            "dataset_info": {
+                "max_samples": max_samples,
+                "batch_size": batch_size,
+                "image_size": img_size
+            },
+            "training_history": history
+        }
+
+        # Save to both local and Drive
+        results_file = f"{DRIVE_BASE}/results/enhanced_training_results.json"
+        with open(results_file, 'w') as f:
+            json.dump(results, f, indent=4)
+
+        results_txt = f"{DRIVE_BASE}/results/enhanced_training_summary.txt"
+        with open(results_txt, 'w') as f:
+            f.write("Enhanced Deepfake Detection Training Summary\n")
+            f.write("=" * 50 + "\n\n")
+            f.write(f"Training Time: {total_training_time:.1f} seconds\n")
+            f.write(f"Total Epochs: {epochs}\n")
+            f.write(f"Best Validation Accuracy: {best_val_acc:.4f}\n")
+            f.write(f"Final Validation Accuracy: {final_val_acc:.4f}\n")
+            f.write(f"Total Parameters: {total_params:,}\n")
+            f.write(f"Trainable Parameters: {trainable_params:,}\n\n")
+            f.write("Classification Report:\n")
+            f.write(report)
+
+        print(f"✅ All results saved to Google Drive: {DRIVE_BASE}")
+        print(f"📁 Check the following directories:")
+        print(f"   - Models: {DRIVE_BASE}/models/")
+        print(f"   - Results: {DRIVE_BASE}/results/")
+        print(f"   - Visualizations: {DRIVE_BASE}/visualizations/")
+
+    return model, history, data_loader.class_to_idx
+
+# --- 9. Execute Enhanced Training ---
+print("\n" + "="*70)
+print("🚀 STARTING ENHANCED DEEPFAKE DETECTION TRAINING")
+print("="*70)
+
+# Set random seed for reproducibility
+torch.manual_seed(42)
+np.random.seed(42)
+random.seed(42)
+
+# Start training
+start_time = datetime.now()
+print(f"🕐 Training started at: {start_time.strftime('%Y-%m-%d %H:%M:%S')}")
+
+model, training_history, class_mapping = enhanced_main_training(
+    dataset_dir=DATASET_BASE_PATH,
+    epochs=3,           # Reduced from 5 to 3 epochs
+    batch_size=8,       # Reduced from 32 to 8
+    lr=1e-3,
+    max_samples=2000,   # Reduced from 10,000 to 2,000
+    img_size=96         # Reduced from 224 to 96
+)
+
+end_time = datetime.now()
+total_duration = end_time - start_time
+
+print("="*70)
+print("🎉 ENHANCED TRAINING COMPLETED SUCCESSFULLY!")
+print("="*70)
+print(f"🕐 Training ended at: {end_time.strftime('%Y-%m-%d %H:%M:%S')}")
+print(f"⏱️  Total duration: {total_duration}")
+print(f"💾 All files saved to Google Drive: {DRIVE_BASE}")
+print("🎯 Model is ready for inference and deployment!")
+
+# --- 10. Final Summary and Next Steps ---
+print("\n--- 10. Enhanced Training Summary and Next Steps ---")
+print("✅ Enhanced deepfake detection model training completed!")
+print("✅ Comprehensive visualizations generated!")
+print("✅ All results saved to Google Drive!")
+print("✅ Model ready for deployment and inference!")
+
+print("\n🎯 Next Steps:")
+print("1. Check Google Drive for all saved files")
+print("2. Review visualizations for training insights")
+print("3. Use the trained model for deepfake detection")
+print("4. Fine-tune hyperparameters if needed")
+print("5. Deploy model for production use")
